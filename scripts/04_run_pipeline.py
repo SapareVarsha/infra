@@ -278,6 +278,10 @@ for name, conclusion in results.items():
     if conclusion != "success":
         failed.append(name)
 
+if pending:
+    warn("Not all pipelines completed. Do not deploy services yet.")
+    sys.exit(1)
+
 if failed:
     print()
     warn(f"{len(failed)} pipeline(s) failed: {', '.join(failed)}")

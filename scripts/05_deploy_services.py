@@ -179,7 +179,7 @@ if choice == "F":
 elif choice == "B":
     selected = BACKEND_SERVICES
 elif choice == "A":
-    selected = ALL_SERVICES
+    selected = BACKEND_SERVICES + FRONTEND_SERVICES
 elif choice.isdigit() and 1 <= int(choice) <= 9:
     selected = [ALL_SERVICES[int(choice) - 1]]
 else:
@@ -211,9 +211,7 @@ for name, yaml_file in selected:
     print(f"--------------------------------------------")
 
     if not os.path.isfile(yaml_path):
-        warn(f"  Manifest not found: {yaml_path} — skipping.")
-        skipped.append(name)
-        continue
+        die(f"  Required manifest not found: {yaml_path}")
 
     with open(yaml_path) as f:
         content = f.read().replace("your-github-username", GITHUB_USERNAME)
@@ -247,8 +245,14 @@ try:
 
         still_pending = []
         for name in pending:
+            app_name = (
+                f"catalog-service-{ENV}"
+                if name == "drug-catalog-service"
+                else f"{name}-{ENV}"
+            )
+
             out, _ = run_cmd(
-                ["kubectl", "get", "application", name,
+                ["kubectl", "get", "application", app_name,
                  "-n", "argocd",
                  "-o", "jsonpath={.status.sync.status}|{.status.health.status}"],
                 capture=True, ok_fail=True,
@@ -317,4 +321,10 @@ if alb_hostname:
 print()
 print("  ArgoCD UI : kubectl port-forward svc/argocd-server -n argocd 8080:443")
 print()
+if skipped or pending or any(
+    results.get(name) != "Synced/Healthy"
+    for name in applied
+):
+    die("Deployment incomplete. Resolve application failures before verification.")
+
 print("Next step: python3 scripts/06_verify_deployment.py")
