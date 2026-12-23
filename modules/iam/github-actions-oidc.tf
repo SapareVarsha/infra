@@ -34,10 +34,10 @@ data "aws_iam_policy_document" "github_actions_assume_role" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_org}/frontend:ref:refs/heads/main",
-        "repo:${var.github_org}/frontend:ref:refs/heads/develop",
-        "repo:${var.github_org}/backend:ref:refs/heads/main",
-        "repo:${var.github_org}/backend:ref:refs/heads/develop",
+        "repo:SapareVarsha@129057668/frontend@1491181897:ref:refs/heads/main",
+        "repo:SapareVarsha@129057668/frontend@1491181897:ref:refs/heads/develop",
+        "repo:SapareVarsha@129057668/backend@1491183386:ref:refs/heads/main",
+        "repo:SapareVarsha@129057668/backend@1491183386:ref:refs/heads/develop",
       ]
     }
   }
