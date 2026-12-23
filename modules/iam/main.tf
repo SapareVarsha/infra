@@ -162,6 +162,7 @@ resource "aws_iam_policy" "alb_controller_policy" {
           "ec2:DescribeVpcPeeringConnections",
           "ec2:DescribeSubnets",
           "ec2:DescribeSecurityGroups",
+          "ec2:ValidateSecurityGroupQuotasForInterface",
           "ec2:DescribeInstances",
           "ec2:DescribeNetworkInterfaces",
           "ec2:DescribeTags",
