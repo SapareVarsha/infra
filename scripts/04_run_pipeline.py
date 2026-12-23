@@ -172,37 +172,67 @@ for name, repo, workflow in selected:
     print(f"  Workflow  : {workflow}  (branch: {BRANCH})")
     print(f"--------------------------------------------")
 
+    lookup = [
+        "gh", "run", "list",
+        "--repo", full_repo,
+        "--workflow", workflow,
+        "--branch", BRANCH,
+        "--event", "workflow_dispatch",
+        "--limit", "20",
+        "--json", "databaseId",
+        "--jq", ".[].databaseId",
+    ]
+
+    previous, rc = run_cmd(
+        lookup, capture=True, ok_fail=True
+    )
+
+    if rc != 0:
+        die(f"Unable to retrieve existing runs for {name}")
+
+    previous_ids = set(previous.splitlines())
+
     _, rc = run_cmd(
         ["gh", "workflow", "run", workflow,
          "--repo", full_repo,
          "--ref", BRANCH],
         ok_fail=True,
     )
+
     if rc != 0:
-        warn(f"Failed to trigger {name} — skipping. Check that workflow_dispatch is enabled.")
-        continue
+        die(f"Failed to trigger {name}")
 
-    # Give GitHub a moment to register the new run
-    time.sleep(4)
+    run_id = ""
 
-    run_id_out, _ = run_cmd(
-        ["gh", "run", "list",
-         "--repo", full_repo,
-         "--workflow", workflow,
-         "--limit", "1",
-         "--json", "databaseId",
-         "--jq", ".[0].databaseId"],
-        capture=True, ok_fail=True,
+    for attempt in range(12):
+        time.sleep(5)
+
+        current, rc = run_cmd(
+            lookup, capture=True, ok_fail=True
+        )
+
+        if rc != 0:
+            continue
+
+        new_ids = set(current.splitlines()) - previous_ids
+
+        if len(new_ids) > 1:
+            die(f"Multiple new runs detected for {name}; verify manually")
+
+        if len(new_ids) == 1:
+            run_id = new_ids.pop()
+            break
+
+    if not run_id:
+        die(f"Triggered {name}, but could not identify its run ID")
+
+    log(f"Triggered {name}: run #{run_id}")
+    triggered_runs.append(
+        (name, full_repo, workflow, run_id)
     )
-    run_id = run_id_out.strip()
-    if run_id:
-        log(f"Triggered {name}: run #{run_id}  →  https://github.com/{full_repo}/actions/runs/{run_id}")
-        triggered_runs.append((name, full_repo, workflow, run_id))
-    else:
-        warn(f"Triggered {name} but could not fetch run ID. Check GitHub Actions manually.")
 
-if not triggered_runs:
-    die("No workflows were triggered successfully.")
+if len(triggered_runs) != len(selected):
+    die("Not all selected workflows were triggered successfully.")
 
 # ---------------------------------------------------------------------------
 # Poll for completion
