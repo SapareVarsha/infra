@@ -86,6 +86,13 @@ log "Namespace '$NAMESPACE' ready."
 
 kubectl delete pod pg-client -n "$NAMESPACE" --ignore-not-found > /dev/null 2>&1
 
+cleanup() {
+    kubectl delete pod pg-client -n "$NAMESPACE" --ignore-not-found > /dev/null 2>&1 || true
+}
+
+trap cleanup EXIT
+
+
 # ── Start temporary postgres pod ────────────────────────────────────────────
 
 info "Starting temporary PostgreSQL client pod..."
@@ -105,7 +112,7 @@ log "SQL file copied."
 # ── Run the SQL ─────────────────────────────────────────────────────────────
 
 info "Running schema initialization..."
-kubectl exec pg-client -n "$NAMESPACE" -- psql \
+kubectl exec pg-client -n "$NAMESPACE" -- psql -v ON_ERROR_STOP=1 \
   -h "$RDS_ENDPOINT" \
   -U pharmaadmin \
   -d pharmadb \
@@ -117,7 +124,7 @@ log "Schema SQL executed."
 
 echo ""
 info "Verifying schemas..."
-kubectl exec pg-client -n "$NAMESPACE" -- psql \
+kubectl exec pg-client -n "$NAMESPACE" -- psql -v ON_ERROR_STOP=1 \
   -h "$RDS_ENDPOINT" \
   -U pharmaadmin \
   -d pharmadb \

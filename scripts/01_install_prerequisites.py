@@ -279,7 +279,7 @@ print("  ============================================================")
 print()
 
 ingress_file = os.path.join(GITOPS_PATH, "argocd/install/argocd-ingress.yaml")
-if os.path.isfile(ingress_file):
+if os.path.isfile(ingress_file) and os.environ.get("ENABLE_ARGOCD_INGRESS", "false").lower() == "true":
     run_cmd(["kubectl", "apply", "-f", ingress_file])
     log("ArgoCD ingress applied.")
 
