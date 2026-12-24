@@ -13,7 +13,9 @@
 # =============================================================================
 
 import os
+import json
 import subprocess
+import socket
 import sys
 import time
 import urllib.request
@@ -119,7 +121,7 @@ while elapsed < 60:
     elapsed += 10
 
 if elapsed >= 60:
-    warn(f"No pods found in '{ENV}' after 60s.")
+    fail(f"No pods found in '{ENV}' after 60s.")
     warn("  ArgoCD may not have synced yet. Check: kubectl get applications -n argocd")
 else:
     info(f"Waiting up to {TIMEOUT_PODS}s for all pods to become Ready...")
@@ -148,21 +150,42 @@ print()
 run_cmd(["kubectl", "get", "applications", "-n", ARGOCD_NS, "-o", "wide"], ok_fail=True)
 print()
 
-apps_out, _ = run_cmd(
-    ["kubectl", "get", "applications", "-n", ARGOCD_NS, "--no-headers"],
+apps_out, rc = run_cmd(
+    ["kubectl", "get", "applications", "-n", ARGOCD_NS, "-o", "json"],
     capture=True, ok_fail=True,
 )
-for line in apps_out.splitlines():
-    parts = line.split()
-    if len(parts) >= 4:
-        app_name    = parts[0]
-        sync_status = parts[2]
-        health      = parts[3]
-        if sync_status != "Synced" or health != "Healthy":
-            fail(f"App '{app_name}': sync={sync_status}, health={health}")
 
-if ERRORS == 0:
-    log("All ArgoCD applications are Synced and Healthy.")
+expected_apps = {
+    f"{name}-{ENV}" for name in (
+        "api-gateway", "auth-service", "catalog-service",
+        "inventory-service", "supplier-service",
+        "manufacturing-service", "notification-service",
+        "qc-service", "pharma-ui"
+    )
+}
+
+if rc != 0:
+    fail("Unable to retrieve ArgoCD applications.")
+else:
+    apps = {
+        app["metadata"]["name"]: app
+        for app in json.loads(apps_out).get("items", [])
+        if app.get("spec", {}).get("destination", {}).get("namespace") == ENV
+    }
+
+    for name in sorted(expected_apps):
+        if name not in apps:
+            fail(f"Missing ArgoCD application: {name}")
+            continue
+
+        status = apps[name].get("status", {})
+        sync = status.get("sync", {}).get("status")
+        health = status.get("health", {}).get("status")
+
+        if sync == "Synced" and health == "Healthy":
+            log(f"{name}: Synced and Healthy")
+        else:
+            fail(f"{name}: sync={sync}, health={health}")
 
 # ---------------------------------------------------------------------------
 # Check 3 - External Secrets
@@ -175,20 +198,34 @@ print()
 run_cmd(["kubectl", "get", "externalsecret", "-n", ENV], ok_fail=True)
 print()
 
-es_out, _ = run_cmd(
-    ["kubectl", "get", "externalsecret", "-n", ENV, "--no-headers"],
+es_out, rc = run_cmd(
+    ["kubectl", "get", "externalsecret", "-n", ENV, "-o", "json"],
     capture=True, ok_fail=True,
 )
-for line in es_out.splitlines():
-    parts = line.split()
-    if len(parts) >= 5:
-        es_name  = parts[0]
-        es_ready = parts[4]
-        if es_ready != "True":
-            fail(f"ExternalSecret '{es_name}' is not Ready (Ready={es_ready})")
 
-if ERRORS == 0:
-    log("All ExternalSecrets are synced.")
+if rc != 0:
+    fail("Unable to retrieve ExternalSecrets.")
+else:
+    secrets = {
+        item["metadata"]["name"]: item
+        for item in json.loads(es_out).get("items", [])
+    }
+
+    for name in ("db-credentials", "jwt-secret"):
+        if name not in secrets:
+            fail(f"Missing ExternalSecret: {name}")
+            continue
+
+        conditions = secrets[name].get("status", {}).get("conditions", [])
+        ready = any(
+            c.get("type") == "Ready" and c.get("status") == "True"
+            for c in conditions
+        )
+
+        if ready:
+            log(f"ExternalSecret '{name}': Ready")
+        else:
+            fail(f"ExternalSecret '{name}' is not Ready")
 
 # ---------------------------------------------------------------------------
 # Check 4 - Services and Ingress
@@ -228,39 +265,95 @@ else:
 # ---------------------------------------------------------------------------
 # Check 5 - HTTP health endpoints
 # ---------------------------------------------------------------------------
-if alb_hostname:
-    print("--------------------------------------------")
-    print("  Check 5 of 5: HTTP Endpoint Health")
-    print("--------------------------------------------")
-    print()
+print("--------------------------------------------")
+print("  Check 5 of 5: HTTP Endpoint Health")
+print("--------------------------------------------")
+print()
 
-    health_paths = {
-        "pharma-ui":             "/",
-        "api-gateway":           "/api/actuator/health",
-        "auth-service":          "/api/auth/actuator/health",
-        "drug-catalog-service":  "/api/catalog/actuator/health",
-        "inventory-service":     "/api/inventory/actuator/health",
-        "supplier-service":      "/api/suppliers/actuator/health",
-        "manufacturing-service": "/api/manufacturing/actuator/health",
-    }
-
-    base_url = f"http://{alb_hostname}"
-
-    for service, path in health_paths.items():
-        url = f"{base_url}{path}"
+if not alb_hostname:
+    fail("ALB hostname is unavailable.")
+else:
+    for path in ("/", "/login"):
+        url = f"http://{alb_hostname}{path}"
         try:
-            req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                http_code = resp.status
-        except urllib.error.HTTPError as e:
-            http_code = e.code
-        except Exception:
-            http_code = 0
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                if resp.status == 200:
+                    log(f"Frontend: HTTP 200 <-- {url}")
+                else:
+                    fail(f"Frontend: HTTP {resp.status} <-- {url}")
+        except Exception as exc:
+            fail(f"Frontend: {url}: {exc}")
 
-        if http_code in (200, 301, 302):
-            log(f"{service}: HTTP {http_code}  <--  {url}")
+# Backend health checks through local Kubernetes port-forwarding.
+health_endpoints = {
+    "api-gateway": (8080, "/actuator/health"),
+    "auth-service": (8081, "/actuator/health"),
+    "drug-catalog-service": (8082, "/actuator/health"),
+    "inventory-service": (8083, "/actuator/health"),
+    "supplier-service": (8084, "/actuator/health"),
+    "manufacturing-service": (8085, "/actuator/health"),
+    "qc-service": (8086, "/actuator/health"),
+    "notification-service": (3000, "/actuator/health"),
+}
+
+for service, (port, endpoint) in health_endpoints.items():
+    process = None
+
+    try:
+        # Select an available local port.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            local_port = sock.getsockname()[1]
+
+        process = subprocess.Popen(
+            [
+                "kubectl", "port-forward",
+                "-n", ENV,
+                f"svc/{service}",
+                f"{local_port}:{port}",
+                "--address", "127.0.0.1"
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        url = f"http://127.0.0.1:{local_port}{endpoint}"
+
+        for attempt in range(30):
+            if process.poll() is not None:
+                raise RuntimeError("Port-forward exited unexpectedly")
+
+            try:
+                with urllib.request.urlopen(url, timeout=3) as response:
+                    health = json.load(response)
+
+                status = health.get("status")
+
+                if status == "UP":
+                    log(f"{service}: health UP")
+                else:
+                    fail(f"{service}: health status={status}")
+
+                break
+
+            except OSError:
+                time.sleep(1)
+
         else:
-            fail(f"{service}: HTTP {http_code}  <--  {url}  (expected 200/301/302)")
+            fail(f"{service}: health endpoint request timed out")
+
+    except Exception as exc:
+        fail(f"{service}: {exc}")
+
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 # ---------------------------------------------------------------------------
 # Summary
